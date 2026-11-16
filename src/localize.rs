@@ -14,7 +14,8 @@ pub static LANGUAGE_LOADER: LazyLock<FluentLanguageLoader> = LazyLock::new(|| {
 
     loader
         .load_fallback_language(&Localizations)
-        .expect("Error while loading fallback language");
+        .map_err(|error| log::error!("Error while loading fallback language: {error}"))
+        .ok();
 
     loader
 });
