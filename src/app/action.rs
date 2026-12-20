@@ -63,6 +63,12 @@ pub enum Action {
     Unfocus(iced::window::Id),
     /// Windowing system initialized
     WindowingSystemInitialized,
+    /// Windows: a window's backdrop material was applied, or DWM refused it.
+    #[cfg(windows)]
+    BackdropApplied(iced::window::Id, bool),
+    /// Windows: the application changed its requested backdrop material.
+    #[cfg(windows)]
+    BackdropRefresh,
     /// Blur support enabled
     BlurEnabled,
     /// Updates the window maximized state

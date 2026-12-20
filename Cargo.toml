@@ -185,6 +185,14 @@ shlex = { version = "2.0.1", optional = true }
 # Used to embed bundled icons for non-unix platforms.
 phf = { version = "0.14.0", features = ["macros"] }
 
+# The Windows backdrop materials are native Win32 calls.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_LibraryLoader",
+] }
+
 [dependencies.cosmic-theme]
 path = "cosmic-theme"
 

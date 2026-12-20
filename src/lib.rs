@@ -104,6 +104,9 @@ pub use action::Action;
 
 pub mod anim;
 
+#[cfg(windows)]
+pub mod backdrop;
+
 #[cfg(feature = "winit")]
 pub mod app;
 #[cfg(feature = "winit")]

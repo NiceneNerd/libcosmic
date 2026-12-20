@@ -108,6 +108,8 @@ pub struct Cosmic<App: Application> {
     >,
     pub opened_surfaces: HashMap<window::Id, u32>,
     blur_enabled: bool,
+    #[cfg(windows)]
+    backdrop_windows: std::collections::HashSet<window::Id>,
 }
 
 impl<T: Application> Cosmic<T>
@@ -140,7 +142,92 @@ where
                 Action::BlurEnabled,
             )));
         }
-        (Self::new(model), Task::batch(cmds))
+        let instance = Self::new(model);
+        #[cfg(windows)]
+        {
+            let active = crate::theme::active();
+            let transparent = instance.frosted_background(active.cosmic());
+            THEME.lock().unwrap().transparent = transparent;
+        }
+        (instance, Task::batch(cmds))
+    }
+
+    /// Whether the app's own background has to stay translucent.
+    ///
+    /// On Wayland the compositor draws the blur, and the toolkit only asks for
+    /// it once the compositor has said that it can. Windows has no compositor
+    /// blur: the window asks DWM for a material instead, and the background is
+    /// translucent exactly when that material is in place. A material of
+    /// `None` leaves the background opaque, because there would be nothing
+    /// behind it to see.
+    fn frosted_background(&self, theme: &cosmic_theme::Theme) -> bool {
+        #[cfg(windows)]
+        {
+            let _ = theme;
+            let id = self
+                .app
+                .core()
+                .main_window_id()
+                .unwrap_or(window::Id::RESERVED);
+            self.app
+                .backdrop_material(id)
+                .is_some_and(|material| material != crate::backdrop::Material::None)
+        }
+        #[cfg(not(windows))]
+        {
+            self.blur_enabled && self.app.core().frosted(theme)
+        }
+    }
+
+    /// Re-applies the Windows backdrop material to the open windows.
+    ///
+    /// The material is applied when a window opens; a change to the theme has
+    /// to be applied again, or the window keeps the material it was opened
+    /// with.
+    #[cfg(windows)]
+    fn refresh_backdrops(&self) -> Vec<Task<crate::Action<T::Message>>> {
+        let theme = crate::theme::active();
+        let dark = theme.cosmic().is_dark;
+        let rounded = !self.app.core().window.sharp_corners;
+
+        self.backdrop_windows
+            .iter()
+            .copied()
+            .map(|id| {
+                // A window without a material gets `None` applied, so a
+                // material left over from an earlier theme is removed.
+                let material = self
+                    .app
+                    .backdrop_material(id)
+                    .unwrap_or(crate::backdrop::Material::None);
+                Self::apply_backdrop(id, material, rounded, dark)
+            })
+            .collect()
+    }
+
+    /// Builds the task that applies a backdrop material to a native window.
+    ///
+    /// The task reports whether DWM accepted the material, so the runtime can
+    /// fall back to an opaque surface when it did not.
+    #[cfg(windows)]
+    fn apply_backdrop(
+        id: window::Id,
+        material: crate::backdrop::Material,
+        rounded: bool,
+        dark: bool,
+    ) -> Task<crate::Action<T::Message>> {
+        iced_runtime::window::run_with_handle(id, move |handle| {
+            if let window::raw_window_handle::RawWindowHandle::Win32(window) = handle.as_raw() {
+                let applied = crate::backdrop::apply(window.hwnd.get(), material, rounded, dark);
+                if let Err(error) = &applied {
+                    tracing::warn!("Windows backdrop material {material:?} not applied: {error}");
+                }
+                applied.is_ok()
+            } else {
+                false
+            }
+        })
+        .map(move |applied| crate::Action::Cosmic(Action::BackdropApplied(id, applied)))
     }
 
     #[cfg(not(feature = "multi-window"))]
@@ -933,7 +1020,7 @@ impl<T: Application> Cosmic<T> {
                     }
                 }
 
-                let new_blur = self.blur_enabled && self.app.core().frosted(theme.cosmic());
+                let new_blur = self.frosted_background(theme.cosmic());
 
                 theme.transparent = new_blur;
                 let mut guard = THEME.lock().unwrap();
@@ -968,6 +1055,13 @@ impl<T: Application> Cosmic<T> {
                     }
                     return Task::batch(cmds);
                 }
+
+                // The window asked DWM for a material when it opened; a new
+                // theme can ask for a different one.
+                #[cfg(windows)]
+                {
+                    return Task::batch(self.refresh_backdrops());
+                }
             }
 
             Action::SystemThemeChange(keys, mut theme) => {
@@ -977,7 +1071,7 @@ impl<T: Application> Cosmic<T> {
                     return iced::Task::none();
                 }
                 // update transparent
-                let new_blur = self.blur_enabled && self.app.core().frosted(theme.cosmic());
+                let new_blur = self.frosted_background(theme.cosmic());
                 theme.transparent = new_blur;
 
                 let cmd = self.app.system_theme_update(&keys, theme.cosmic());
@@ -1073,6 +1167,13 @@ impl<T: Application> Cosmic<T> {
                     }
                 }
 
+                // The window asked DWM for a material when it opened; a new
+                // theme can ask for a different one.
+                #[cfg(windows)]
+                {
+                    return cmd.chain(Task::batch(self.refresh_backdrops()));
+                }
+
                 return cmd;
             }
 
@@ -1125,9 +1226,10 @@ impl<T: Application> Cosmic<T> {
                     } else {
                         new_theme
                     };
-                    let new_blur = self.blur_enabled && core.frosted(new_theme.cosmic());
+                    let new_blur = self.frosted_background(new_theme.cosmic());
                     new_theme.transparent = new_blur;
 
+                    let core = self.app.core_mut();
                     core.system_theme = new_theme.clone();
                     {
                         let mut cosmic_theme = THEME.lock().unwrap();
@@ -1202,6 +1304,13 @@ impl<T: Application> Cosmic<T> {
                         }
                     }
                 }
+                // The window asked DWM for a material when it opened; a new
+                // theme can ask for a different one.
+                #[cfg(windows)]
+                {
+                    cmds.extend(self.refresh_backdrops());
+                }
+
                 return Task::batch(cmds);
             }
             Action::Activate(_token) => {
@@ -1230,6 +1339,8 @@ impl<T: Application> Cosmic<T> {
             }
 
             Action::SurfaceClosed(id) => {
+                #[cfg(windows)]
+                self.backdrop_windows.remove(&id);
                 if self.opened_surfaces.get_mut(&id).is_some_and(|v| {
                     *v = v.saturating_sub(1);
                     *v == 0
@@ -1445,6 +1556,8 @@ impl<T: Application> Cosmic<T> {
                 }
             }
             Action::Opened(id) => {
+                #[cfg(windows)]
+                self.backdrop_windows.insert(id);
                 #[cfg(wayland_platform)]
                 {
                     use iced_winit::platform_specific::commands::corner_radius::corner_radius;
@@ -1519,7 +1632,24 @@ impl<T: Application> Cosmic<T> {
                         iced_runtime::window::run_with_handle(id, init_windowing_system),
                     ]);
                 }
-                #[cfg(not(wayland_platform))]
+                #[cfg(windows)]
+                {
+                    let mut tasks = vec![iced_runtime::window::run_with_handle(
+                        id,
+                        init_windowing_system,
+                    )];
+
+                    // Windows has no compositor blur request; the window asks
+                    // DWM for a material once its native handle exists.
+                    if let Some(material) = self.app.backdrop_material(id) {
+                        let dark = THEME.lock().unwrap().cosmic().is_dark;
+                        let rounded = !self.app.core().window.sharp_corners;
+                        tasks.push(Self::apply_backdrop(id, material, rounded, dark));
+                    }
+
+                    return Task::batch(tasks);
+                }
+                #[cfg(not(any(windows, wayland_platform)))]
                 return iced_runtime::window::run_with_handle(id, init_windowing_system);
             }
             #[cfg(wayland_platform)]
@@ -1561,6 +1691,29 @@ impl<T: Application> Cosmic<T> {
                     return Task::batch(cmds);
                 }
             }
+            #[cfg(windows)]
+            Action::BackdropRefresh => {
+                // The application changed its material or turned glass on/off.
+                // Update the surface translucency, then apply the new material
+                // to every open window.
+                let active = crate::theme::active();
+                let transparent = self.frosted_background(active.cosmic());
+                THEME.lock().unwrap().transparent = transparent;
+                return Task::batch(self.refresh_backdrops());
+            }
+            #[cfg(windows)]
+            Action::BackdropApplied(id, applied) => {
+                // DWM refused the material. Keep the window opaque instead of
+                // leaving it translucent with no blur behind it.
+                let wanted = self
+                    .app
+                    .backdrop_material(id)
+                    .is_some_and(|material| material != crate::backdrop::Material::None);
+                if !applied && wanted {
+                    THEME.lock().unwrap().transparent = false;
+                }
+                return self.app.backdrop_applied(id, applied);
+            }
             _ => (),
         }
 
@@ -1575,6 +1728,8 @@ impl<App: Application> Cosmic<App> {
             surface_views: HashMap::new(),
             opened_surfaces: HashMap::new(),
             blur_enabled: false,
+            #[cfg(windows)]
+            backdrop_windows: std::collections::HashSet::new(),
         }
     }
 

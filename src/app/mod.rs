@@ -30,6 +30,37 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// Default alpha of the window's own surface while a Windows backdrop
+/// material is active.
+///
+/// COSMIC's frosted alpha is tuned to sit over Wayland compositor blur. DWM
+/// already tints its material for the theme, so on Windows the frosted alpha
+/// would hide the material; the window surface stays light enough for Mica
+/// and Acrylic to show through. Applications can adjust the overlay through
+/// [`Application::backdrop_overlay_alpha`].
+#[cfg(windows)]
+const WINDOWS_MATERIAL_BG_ALPHA: f32 = 0.30;
+
+/// Background colour of the window surface for the active theme on Windows.
+///
+/// While a backdrop material is active, `overlay_alpha` sets the opacity of
+/// the theme background drawn over the material. `0.0` shows only the
+/// material, and `1.0` makes the window opaque.
+#[cfg(windows)]
+fn window_surface_background(theme: &crate::Theme, overlay_alpha: f32) -> Color {
+    let mut color: Color = theme.cosmic().background(theme.transparent).base.into();
+    if theme.transparent {
+        color.a = overlay_alpha.clamp(0.0, 1.0);
+    }
+    color
+}
+
+/// Background colour of the window surface for the active theme.
+#[cfg(not(windows))]
+fn window_surface_background(theme: &crate::Theme) -> Color {
+    theme.cosmic().background(theme.transparent).base.into()
+}
+
 #[cold]
 pub(crate) fn iced_settings<App: Application>(
     settings: Settings,
@@ -502,6 +533,34 @@ where
     /// Called when a window is resized.
     fn on_window_resize(&mut self, id: window::Id, width: f32, height: f32) {}
 
+    /// The Windows backdrop material for a window.
+    ///
+    /// Windows only: the material the window asks DWM for when it opens and
+    /// when the theme changes. `None` keeps the window opaque.
+    #[cfg(windows)]
+    fn backdrop_material(&self, _id: window::Id) -> Option<crate::backdrop::Material> {
+        None
+    }
+
+    /// Opacity of the theme background drawn over the window's backdrop
+    /// material.
+    ///
+    /// Windows only: `0.0` shows only the material and `1.0` makes the window
+    /// surface opaque. The default keeps the material visible.
+    #[cfg(windows)]
+    fn backdrop_overlay_alpha(&self) -> f32 {
+        WINDOWS_MATERIAL_BG_ALPHA
+    }
+
+    /// Called after the runtime asks DWM for a window's backdrop material.
+    ///
+    /// Windows only: `applied` is `false` when DWM refused the material, in
+    /// which case the runtime makes the window opaque.
+    #[cfg(windows)]
+    fn backdrop_applied(&mut self, _id: window::Id, _applied: bool) -> Task<Self::Message> {
+        Task::none()
+    }
+
     /// Event sources that are to be listened to.
     fn subscription(&self) -> Subscription<Self::Message> {
         Subscription::none()
@@ -668,6 +727,8 @@ impl<App: Application> ApplicationExt for App {
         let sharp_corners = core.window.sharp_corners;
         let maximized = core.window.is_maximized;
         let content_container = core.window.content_container;
+        #[cfg(windows)]
+        let overlay_alpha = self.backdrop_overlay_alpha();
         let show_headerbar = core.window.show_headerbar;
         let context_is_overlay = core.window.context_is_overlay;
         let (nav_progress, raw_context_progress) = core.panel_progress(Instant::now());
@@ -833,10 +894,12 @@ impl<App: Application> ApplicationExt for App {
                     .apply(container)
                     .class(crate::theme::Container::custom(move |theme| {
                         let cosmic = theme.cosmic();
+                        #[cfg(windows)]
+                        let background = window_surface_background(theme, overlay_alpha);
+                        #[cfg(not(windows))]
+                        let background = window_surface_background(theme);
                         container::Style {
-                            background: Some(iced::Background::Color(
-                                cosmic.background(theme.transparent).base.into(),
-                            )),
+                            background: Some(iced::Background::Color(background)),
                             border: iced::Border {
                                 radius: [
                                     (window_corner_radius[0] - 1.0).max(0.0),
@@ -860,11 +923,13 @@ impl<App: Application> ApplicationExt for App {
             .apply(container)
             .padding(if maximized { 0 } else { 1 })
             .class(crate::theme::Container::custom(move |theme| {
+                #[cfg(windows)]
+                let background = window_surface_background(theme, overlay_alpha);
+                #[cfg(not(windows))]
+                let background = window_surface_background(theme);
                 container::Style {
                     background: if content_container {
-                        Some(iced::Background::Color(
-                            theme.cosmic().background(theme.transparent).base.into(),
-                        ))
+                        Some(iced::Background::Color(background))
                     } else {
                         None
                     },
