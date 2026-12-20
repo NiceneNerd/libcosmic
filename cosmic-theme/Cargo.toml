@@ -30,7 +30,7 @@ cosmic-config = { path = "../cosmic-config/", default-features = false, features
 configparser = "3.3.0"
 dirs.workspace = true
 thiserror.workspace = true
-iced_core = { path = "../iced/core", default-features = false, features = [
+iced_core = { git = "https://github.com/NiceneNerd/iced", branch = "acrylicnotes", default-features = false, features = [
     "serde",
 ] }
 
