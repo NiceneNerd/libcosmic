@@ -19,6 +19,15 @@ on:
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
+    inputs:
+      upstream_repo:
+        description: "Upstream repository (owner/name); empty means pop-os/libcosmic"
+        required: false
+        default: ""
+      upstream_branch:
+        description: "Upstream branch; empty means master"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -29,8 +38,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  UPSTREAM_REPO: pop-os/libcosmic
-  UPSTREAM_BRANCH: master
+  UPSTREAM_REPO: ${{ inputs.upstream_repo || 'pop-os/libcosmic' }}
+  UPSTREAM_BRANCH: ${{ inputs.upstream_branch || 'master' }}
   SYNC_BRANCH: acrylicnotes
   STAGING_BRANCH: sync-staging
 
@@ -136,11 +145,13 @@ jobs:
           if [ "$MASTER" = "conflict" ]; then
             where="merging upstream ${UPSTREAM_BRANCH} into master"
             conflicts="${MASTER_CONFLICTS:-unknown}"
+            fix="fetch the upstream remote (https://github.com/${UPSTREAM_REPO}.git), merge upstream/${UPSTREAM_BRANCH} into master locally, resolve the conflicts, and push master"
           else
             where="merging master into ${SYNC_BRANCH}"
             conflicts="${BRANCH_CONFLICTS:-unknown}"
+            fix="fetch the upstream remote (https://github.com/${UPSTREAM_REPO}.git) and origin, merge master into ${SYNC_BRANCH} locally, resolve the conflicts, and push ${SYNC_BRANCH}"
           fi
-          body=$(printf 'Git could not merge upstream automatically (%s).\n\nConflicting files: `%s`\n\nRun: %s\n\nTo fix it, fetch `upstream` (`https://github.com/%s.git`), merge `upstream/%s` into `%s` locally, resolve the conflicts, and push. Automatic sync resumes after that.\n' "$where" "$conflicts" "$run_url" "$UPSTREAM_REPO" "$UPSTREAM_BRANCH" "$SYNC_BRANCH")
+          body=$(printf 'Git could not merge upstream automatically (%s).\n\nConflicting files: `%s`\n\nRun: %s\n\nTo fix it, %s. Automatic sync resumes after that.\n' "$where" "$conflicts" "$run_url" "$fix")
           number=$(gh issue list --state open --limit 50 --json number,title --jq '.[] | select(.title == "'"$title"'") | .number' | head -n 1)
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"
@@ -201,6 +212,7 @@ jobs:
         with:
           ref: ${{ env.SYNC_BRANCH }}
           fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
       - name: Publish merged branch or report build failure
         env:
           GH_TOKEN: ${{ github.token }}
