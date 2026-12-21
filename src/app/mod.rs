@@ -47,8 +47,8 @@ const WINDOWS_MATERIAL_BG_ALPHA: f32 = 0.30;
 /// the theme background drawn over the material. `0.0` shows only the
 /// material, and `1.0` makes the window opaque.
 #[cfg(windows)]
-fn window_surface_background(theme: &crate::Theme, overlay_alpha: f32) -> Color {
-    let mut color: Color = theme.cosmic().background(theme.transparent).base.into();
+fn window_surface_background(theme: &crate::Theme, overlay_alpha: f32) -> iced::Color {
+    let mut color: iced::Color = theme.cosmic().background(theme.transparent).base.into();
     if theme.transparent {
         color.a = overlay_alpha.clamp(0.0, 1.0);
     }
@@ -57,7 +57,7 @@ fn window_surface_background(theme: &crate::Theme, overlay_alpha: f32) -> Color 
 
 /// Background colour of the window surface for the active theme.
 #[cfg(not(windows))]
-fn window_surface_background(theme: &crate::Theme) -> Color {
+fn window_surface_background(theme: &crate::Theme) -> iced::Color {
     theme.cosmic().background(theme.transparent).base.into()
 }
 
